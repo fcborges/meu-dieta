@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
   super.onCreate(savedInstanceState)
   val prefs = getSharedPreferences("diario", MODE_PRIVATE)
   setContent {
-   MaterialTheme(colorScheme = lightColorScheme(primary=Color(0xFF92536D), secondary=Color(0xFF795C68), background=Color(0xFFFFF8FA), surface=Color(0xFFFFF8FA))) {
+   MaterialTheme(colorScheme = lightColorScheme(primary=Color(0xFF92536D), secondary=Color(0xFF9D4770), background=Color(0xFFFFEAF3), surface=Color(0xFFFFEAF3), surfaceVariant=Color(0xFFF9D5E5), primaryContainer=Color(0xFFF8C6DD), secondaryContainer=Color(0xFFF6D4E4), onSurface=Color(0xFF65344C), onSurfaceVariant=Color(0xFF75405A), outline=Color(0xFFB87998))) {
     var day by remember { mutableStateOf(LocalDate.now()) }
     var entries by remember { mutableStateOf(prefs.getString("food", "[]") ?: "[]") }
     var water by remember { mutableIntStateOf(prefs.getInt("water-"+day,0)) }
@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
        Text(day.toString(), modifier=Modifier.padding(top=12.dp))
        TextButton(onClick={day=day.plusDays(1); water=prefs.getInt("water-"+day,0); plan=prefs.getString("plan-"+day,"") ?: ""}) { Text("›") }
       }
-      Row { listOf("Diário","Plano","Evolução").forEachIndexed { i,t -> TextButton(onClick={tab=i}) { Text(t, color=if(tab==i) MaterialTheme.colorScheme.primary else Color.Gray) } } }
+      Row { listOf("Diário","Plano","Evolução").forEachIndexed { i,t -> TextButton(onClick={tab=i}) { Text(t, color=if(tab==i) MaterialTheme.colorScheme.primary else Color(0xFF9D4770)) } } }
       Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(10.dp)) {
        if(tab==0) {
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) { Text("Energia registrada"); Text("%.0f kcal".format(total),style=MaterialTheme.typography.headlineLarge); Text("Estimativas, não metas de consumo.") } }
