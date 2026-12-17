@@ -1,6 +1,11 @@
 package br.com.meudieta
 
 import android.os.Bundle
+import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -28,6 +33,21 @@ class MainActivity : ComponentActivity() {
     var food by remember { mutableStateOf("") }
     var grams by remember { mutableStateOf("") }
     var kcal by remember { mutableStateOf("") }
+    var imported by remember { mutableStateOf("") }
+    var importMessage by remember { mutableStateOf("") }
+    val instruction = "Analise a foto da refeição. Estime alimentos, porções em gramas e calorias por porção. Retorne somente um array JSON com objetos contendo food (nome em português), grams (número) e kcal (número). Não invente precisão; são estimativas."
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+     if(uri != null) {
+      val send = Intent(Intent.ACTION_SEND).apply {
+       type = "image/*"
+       putExtra(Intent.EXTRA_STREAM, uri)
+       putExtra(Intent.EXTRA_TEXT, instruction)
+       clipData = ClipData.newUri(contentResolver, "Refeição", uri)
+       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      startActivity(Intent.createChooser(send, "Compartilhar com ChatGPT"))
+     }
+    }
     var tab by remember { mutableIntStateOf(0) }
     var plan by remember { mutableStateOf(prefs.getString("plan-"+day,"") ?: "") }
     var weight by remember { mutableStateOf("") }
@@ -51,6 +71,44 @@ class MainActivity : ComponentActivity() {
         Text("Água: ${water} ml")
         Row { Button(onClick={water+=250;prefs.edit().putInt("water-"+day,water).apply()}) { Text("+ 250 ml") }; TextButton(onClick={water=(water-250).coerceAtLeast(0);prefs.edit().putInt("water-"+day,water).apply()}) { Text("Desfazer 250 ml") } }
         Text("Registrar refeição",style=MaterialTheme.typography.titleLarge)
+        Card(Modifier.fillMaxWidth()) {
+         Column(Modifier.padding(12.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+          Text("♡ Analisar foto com ChatGPT",style=MaterialTheme.typography.titleMedium)
+          Text("Fotografe com a câmera do celular e selecione a foto abaixo. Compartilhe com ChatGPT e envie a instrução.")
+          Button(onClick={picker.launch("image/*")}) { Text("Selecionar e compartilhar foto") }
+          TextButton(onClick={
+           (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Instrução",instruction))
+           importMessage="Instrução copiada. Cole no ChatGPT junto com a foto."
+          }) { Text("Copiar instrução para ChatGPT") }
+          OutlinedTextField(imported,{imported=it;importMessage=""},label={Text("Cole aqui o JSON da análise")},modifier=Modifier.fillMaxWidth(),minLines=3)
+          val parsed = remember(imported) {
+           runCatching {
+            val raw=imported.trim()
+            val start=raw.indexOf('['); val end=raw.lastIndexOf(']')
+            require(start>=0 && end>=start)
+            val arr=JSONArray(raw.substring(start,end+1))
+            require(arr.length() in 1..50)
+            (0 until arr.length()).map { i ->
+             val obj=arr.getJSONObject(i)
+             val name=obj.getString("food").trim()
+             val g=obj.getDouble("grams");val k=obj.getDouble("kcal")
+             require(name.isNotBlank() && g.isFinite() && g>0 && k.isFinite() && k>=0)
+             Triple(name,g,k)
+            }
+           }.getOrNull()
+          }
+          parsed?.forEach { (n,g,k) -> Text("$n • $g g • $k kcal") }
+          if(parsed!=null) Text("Total estimado: %.0f kcal".format(parsed.sumOf { it.third }))
+          Text("Revise os valores no JSON antes de confirmar. A refeição será registrada na categoria selecionada abaixo.")
+          Button(enabled=parsed!=null,onClick={
+           val updated=JSONArray(entries)
+           parsed?.forEach { (n,g,k) -> updated.put(JSONObject().put("id",java.util.UUID.randomUUID().toString()).put("day",day.toString()).put("meal",meal).put("food",n).put("grams",g.toString()).put("kcal",k)) }
+           entries=updated.toString();prefs.edit().putString("food",entries).apply()
+           imported="";importMessage="Refeição importada."
+          }) { Text("Confirmar e importar em "+meal) }
+          if(importMessage.isNotBlank()) Text(importMessage)
+         }
+        }
         listOf("Café da manhã","Almoço","Lanche","Jantar").forEach { m -> Row { RadioButton(selected=meal==m,onClick={meal=m}); Text(m,Modifier.padding(top=12.dp)) } }
         OutlinedTextField(food,{food=it},label={Text("Alimento")},modifier=Modifier.fillMaxWidth())
         catalog.keys.filter { food.isNotBlank() && it.contains(food,ignoreCase=true) }.take(4).forEach { name -> TextButton(onClick={food=name}) { Text(name) } }
