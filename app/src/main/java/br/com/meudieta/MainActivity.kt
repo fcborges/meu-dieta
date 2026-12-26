@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
        Text(day.toString(), modifier=Modifier.padding(top=12.dp))
        TextButton(onClick={day=day.plusDays(1); water=prefs.getInt("water-"+day,0); plan=prefs.getString("plan-"+day,"") ?: ""}) { Text("›") }
       }
-      Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("Diário","Plano","Evolução","Treinos").forEachIndexed { i,t -> TextButton(onClick={tab=i}) { Text(t, color=if(tab==i) MaterialTheme.colorScheme.primary else Color(0xFF9D4770)) } } }
+      Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("Diário","Plano","Evolução","Treinos","Saúde").forEachIndexed { i,t -> TextButton(onClick={tab=i}) { Text(t, color=if(tab==i) MaterialTheme.colorScheme.primary else Color(0xFF9D4770)) } } }
       Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(10.dp)) {
        if(tab==0) {
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) { Text("Energia registrada"); Text("%.0f kcal".format(total),style=MaterialTheme.typography.headlineLarge); Text("Estimativas, não metas de consumo.") } }
@@ -167,8 +167,10 @@ class MainActivity : ComponentActivity() {
         val w=weight.replace(',','.').toDoubleOrNull()
         Button(enabled=w!=null && w.isFinite() && w>0,onClick={weights=weights+day.toString()+" • "+w+" kg\n";prefs.edit().putString("weights",weights).apply();weight=""}) { Text("Registrar") }
         Text(weights)
-       } else {
+       } else if(tab==3) {
         key(day) { ExerciseDiary(prefs, day) }
+       } else {
+        key(day) { NutritionHealthPanel(day,daily) }
        }
       }
      }
@@ -349,4 +351,111 @@ private fun LocalWorkoutVideo(uri: Uri) {
     )
     TextButton(onClick={view?.let { if(it.isPlaying) it.pause() else it.start() }}) { Text("Reproduzir / pausar") }
     if(error) Text("Não foi possível reproduzir este vídeo. Tente outro arquivo compatível.")
+}
+
+class PermissionsRationaleActivity : android.app.Activity() {
+ override fun onCreate(savedInstanceState: Bundle?) {
+  super.onCreate(savedInstanceState)
+  setContentView(android.widget.TextView(this).apply {
+   text = "Privacidade • Meu Dieta\n\nO diário é armazenado no celular. A permissão de nutrição permite enviar ao Health Connect apenas os registros de alimentos que você escolher e confirmar. Não lemos seus dados de saúde nem os enviamos a um servidor para essa integração. Você pode revogar a permissão e excluir os registros enviados nas configurações do Health Connect. Excluir um alimento do diário local não apaga sua cópia já exportada."
+   textSize = 18f
+   setPadding(32,64,32,32)
+   setTextColor(android.graphics.Color.rgb(101,52,76))
+   setBackgroundColor(android.graphics.Color.rgb(255,234,243))
+  })
+ }
+}
+
+@Composable
+private fun NutritionHealthPanel(day: LocalDate, daily: List<JSONObject>) {
+ val context=LocalContext.current
+ Text("Samsung Health ♡",style=MaterialTheme.typography.titleLarge)
+ if(android.os.Build.VERSION.SDK_INT>=34) {
+  NativeNutritionExport(day,daily)
+ } else {
+  Text("Esta versão da integração requer Android 14 ou superior. Seu diário local continua disponível.")
+ }
+}
+
+@android.annotation.TargetApi(34)
+@Composable
+private fun NativeNutritionExport(day: LocalDate, daily: List<JSONObject>) {
+ val context=LocalContext.current
+ val permission="android.permission.health.WRITE_NUTRITION"
+ var granted by remember { mutableStateOf(context.checkSelfPermission(permission)==android.content.pm.PackageManager.PERMISSION_GRANTED) }
+ var status by remember { mutableStateOf("") }
+ var busy by remember { mutableStateOf(false) }
+ var selected by rememberSaveable { mutableStateOf("Café da manhã") }
+ var clock by rememberSaveable { mutableStateOf("") }
+ var pick by remember { mutableStateOf(setOf<String>()) }
+ val manager=remember { runCatching { context.getSystemService(android.health.connect.HealthConnectManager::class.java) }.getOrNull() }
+ val grant=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+  granted=allowed
+  status=if(allowed) "Permissão concedida. Selecione os alimentos e confirme o horário para exportar." else "Permissão não concedida. Nenhum registro foi enviado."
+ }
+ Text("Exporte alimentos e calorias já registrados para o Health Connect. O Samsung Health poderá ler os dados se permitir acesso à nutrição.")
+ if(manager==null) { Text("Health Connect indisponível neste aparelho."); return }
+ OutlinedButton(onClick={
+  granted=context.checkSelfPermission(permission)==android.content.pm.PackageManager.PERMISSION_GRANTED
+  if(!granted) grant.launch(permission) else status="Permissão de nutrição já concedida."
+ }) { Text("Autorizar exportação de nutrição") }
+ Text("Selecione a refeição")
+ listOf("Café da manhã","Almoço","Lanche","Jantar").forEach { meal ->
+  Row { RadioButton(selected=selected==meal,enabled=!busy,onClick={selected=meal;pick=emptySet()});Text(meal,Modifier.padding(top=12.dp)) }
+ }
+ val foods=daily.filter { it.optString("meal")==selected }
+ if(foods.isEmpty()) Text("Não há alimentos registrados nessa refeição.")
+ foods.forEach { item ->
+  val id=item.optString("id")
+  Row { Checkbox(checked=id in pick,enabled=!busy,onCheckedChange={ checked -> pick=if(checked) pick+id else pick-id });Text(item.optString("food"),Modifier.padding(top=12.dp)) }
+ }
+ OutlinedTextField(clock,{clock=it},label={Text("Horário real da refeição (HH:mm)")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth())
+ val at=runCatching {
+  val fmt=java.time.format.DateTimeFormatter.ofPattern("HH:mm").withResolverStyle(java.time.format.ResolverStyle.STRICT)
+  day.atTime(java.time.LocalTime.parse(clock,fmt)).atZone(java.time.ZoneId.systemDefault())
+ }.getOrNull()
+ val chosen=foods.filter { it.optString("id") in pick }
+ val valid=at!=null && at.toInstant().plusSeconds(1).isBefore(java.time.Instant.now()) && chosen.isNotEmpty()
+ Button(enabled=valid && !busy,onClick={
+  granted=context.checkSelfPermission(permission)==android.content.pm.PackageManager.PERMISSION_GRANTED
+  if(!granted) { grant.launch(permission) }
+  else {
+   busy=true
+   status="Enviando registros selecionados..."
+   try {
+    val time=at!!
+    val mealType=when(selected) {
+     "Café da manhã"->android.health.connect.datatypes.MealType.MEAL_TYPE_BREAKFAST
+     "Almoço"->android.health.connect.datatypes.MealType.MEAL_TYPE_LUNCH
+     "Jantar"->android.health.connect.datatypes.MealType.MEAL_TYPE_DINNER
+     else->android.health.connect.datatypes.MealType.MEAL_TYPE_SNACK
+    }
+    val records: List<android.health.connect.datatypes.Record> = chosen.map { item ->
+     val kcal=item.getDouble("kcal")
+     require(kcal.isFinite() && kcal>=0)
+     val metadata=android.health.connect.datatypes.Metadata.Builder()
+      .setClientRecordId("meudieta-food-"+item.getString("id"))
+      .setClientRecordVersion(System.currentTimeMillis())
+      .setRecordingMethod(android.health.connect.datatypes.Metadata.RECORDING_METHOD_MANUAL_ENTRY).build()
+     android.health.connect.datatypes.NutritionRecord.Builder(metadata,time.toInstant(),time.toInstant().plusSeconds(1))
+      .setStartZoneOffset(time.offset).setEndZoneOffset(time.offset)
+      .setMealType(mealType).setMealName(item.getString("food"))
+      .setEnergy(android.health.connect.datatypes.units.Energy.fromCalories(kcal*1000.0)).build()
+    }
+    manager.insertRecords(records,context.mainExecutor,object: android.os.OutcomeReceiver<android.health.connect.InsertRecordsResponse,android.health.connect.HealthConnectException> {
+     override fun onResult(result: android.health.connect.InsertRecordsResponse) {
+      busy=false;pick=emptySet();status="Registros enviados ao Health Connect. Confira a leitura de nutrição no Samsung Health."
+     }
+     override fun onError(error: android.health.connect.HealthConnectException) {
+      busy=false;status="Não foi possível enviar. Verifique as permissões e os valores registrados."
+     }
+    })
+   } catch(e: Exception) { busy=false;status="Falha na exportação. Verifique o horário, os registros e a permissão." }
+  }
+ }) { Text("Enviar alimentos selecionados") }
+ if(status.isNotBlank()) Text(status)
+ Text("A exportação é manual. Reenviar o mesmo alimento atualiza seu registro sem duplicá-lo. Para remover uma cópia exportada, use o Health Connect. Treinos e outros dados ainda não são sincronizados.")
+ TextButton(onClick={
+  runCatching { context.startActivity(Intent("android.health.connect.action.HEALTH_CONNECT_SETTINGS")) }.onFailure { status="Abra as configurações do celular e procure Conexão Saúde." }
+ }) { Text("Abrir configurações do Health Connect") }
 }
