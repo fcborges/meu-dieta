@@ -1,6 +1,16 @@
 package br.com.meudieta
 
 import android.os.Bundle
+import android.content.SharedPreferences
+import android.net.Uri
+import android.os.SystemClock
+import android.widget.VideoView
+import android.widget.MediaController
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.horizontalScroll
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Intent
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -67,7 +77,7 @@ class MainActivity : ComponentActivity() {
        Text(day.toString(), modifier=Modifier.padding(top=12.dp))
        TextButton(onClick={day=day.plusDays(1); water=prefs.getInt("water-"+day,0); plan=prefs.getString("plan-"+day,"") ?: ""}) { Text("›") }
       }
-      Row { listOf("Diário","Plano","Evolução").forEachIndexed { i,t -> TextButton(onClick={tab=i}) { Text(t, color=if(tab==i) MaterialTheme.colorScheme.primary else Color(0xFF9D4770)) } } }
+      Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("Diário","Plano","Evolução","Treinos").forEachIndexed { i,t -> TextButton(onClick={tab=i}) { Text(t, color=if(tab==i) MaterialTheme.colorScheme.primary else Color(0xFF9D4770)) } } }
       Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(10.dp)) {
        if(tab==0) {
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) { Text("Energia registrada"); Text("%.0f kcal".format(total),style=MaterialTheme.typography.headlineLarge); Text("Estimativas, não metas de consumo.") } }
@@ -151,12 +161,14 @@ class MainActivity : ComponentActivity() {
           }) { Text("Anotar horário atual") }
          }
         }
-       } else {
+       } else if(tab==2) {
         Text("Histórico de peso (opcional)")
         OutlinedTextField(weight,{weight=it},label={Text("Peso em kg")})
         val w=weight.replace(',','.').toDoubleOrNull()
         Button(enabled=w!=null && w.isFinite() && w>0,onClick={weights=weights+day.toString()+" • "+w+" kg\n";prefs.edit().putString("weights",weights).apply();weight=""}) { Text("Registrar") }
         Text(weights)
+       } else {
+        key(day) { ExerciseDiary(prefs, day) }
        }
       }
      }
@@ -164,4 +176,177 @@ class MainActivity : ComponentActivity() {
    }
   }
  }
+}
+
+private fun formatWorkoutTime(seconds: Long): String =
+    "%02d:%02d:%02d".format(java.util.Locale.ROOT, seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+
+@Composable
+private fun ExerciseDiary(prefs: SharedPreferences, day: LocalDate) {
+    val context = LocalContext.current
+    val types = listOf("Treino Solange Frazão", "Bicicleta ergométrica", "Outro exercício")
+    val timerDate = LocalDate.now()
+    val today = day == timerDate
+    val timerKey = "exercise-timer-"+day
+    val entriesKey = "exercise-history"
+    var records by remember { mutableStateOf(prefs.getString(entriesKey,"[]") ?: "[]") }
+    var activity by remember { mutableStateOf(prefs.getString(timerKey+"-type",types.first()) ?: types.first()) }
+    var intensity by rememberSaveable { mutableStateOf("Confortável") }
+    var minutes by rememberSaveable { mutableStateOf("") }
+    var accumulated by remember { mutableLongStateOf(prefs.getLong(timerKey+"-seconds",0)) }
+    var started by remember { mutableLongStateOf(prefs.getLong(timerKey+"-start",0)) }
+    var currentTime by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var feedback by remember { mutableStateOf("") }
+    var videoUri by remember { mutableStateOf(prefs.getString("exercise-video",null)) }
+    var showVideo by rememberSaveable { mutableStateOf(false) }
+    val openVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri != null) {
+            val permission = runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if(permission.isSuccess) {
+                videoUri=uri.toString()
+                prefs.edit().putString("exercise-video",videoUri).apply()
+                showVideo=true
+                feedback=""
+            } else feedback="Não foi possível manter acesso ao vídeo. Escolha um arquivo local compatível."
+        }
+    }
+    LaunchedEffect(started) {
+        if(started>0 && SystemClock.elapsedRealtime()<started) {
+            started=0
+            prefs.edit().putLong(timerKey+"-start",0).apply()
+            feedback="Cronômetro interrompido após reinício do aparelho."
+        }
+        while(started>0) {
+            currentTime=SystemClock.elapsedRealtime()
+            delay(500)
+        }
+    }
+    val elapsed = accumulated + if(started>0) ((currentTime-started)/1000).coerceAtLeast(0) else 0
+    val saveRecord: (Long) -> Unit = { seconds ->
+        val updated=JSONArray(records).put(JSONObject()
+            .put("id",java.util.UUID.randomUUID().toString()).put("day",day.toString())
+            .put("activity",activity).put("seconds",seconds).put("intensity",intensity))
+        records=updated.toString()
+        prefs.edit().putString(entriesKey,records).apply()
+        feedback="Atividade registrada."
+    }
+    val all = remember(records) {
+        val array=JSONArray(records)
+        (0 until array.length()).map { array.getJSONObject(it) }
+    }
+    val daily=all.filter { it.optString("day")==day.toString() }
+    Text("Meus treinos ♡",style=MaterialTheme.typography.titleLarge)
+    Card(Modifier.fillMaxWidth(), colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)) {
+        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text("Meu vídeo de treino",style=MaterialTheme.typography.titleMedium)
+            Text("Selecione seu vídeo pessoal para assistir no próprio aplicativo.")
+            OutlinedButton(onClick={openVideo.launch(arrayOf("video/*"))}) { Text(if(videoUri==null) "Escolher vídeo" else "Trocar vídeo") }
+            if(videoUri!=null) {
+                TextButton(onClick={showVideo=!showVideo}) { Text(if(showVideo) "Fechar vídeo" else "Abrir vídeo") }
+                if(showVideo) key(videoUri) { LocalWorkoutVideo(Uri.parse(videoUri!!)) }
+            }
+        }
+    }
+    Text("Atividade",style=MaterialTheme.typography.titleMedium)
+    types.forEach { type ->
+        Row(Modifier.fillMaxWidth()) {
+            RadioButton(selected=activity==type,enabled=started==0L && accumulated==0L,onClick={
+                activity=type
+                prefs.edit().putString(timerKey+"-type",type).apply()
+            })
+            Text(type,Modifier.padding(top=12.dp))
+        }
+    }
+    Text("Como foi o esforço?")
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        listOf("Leve","Confortável","Intenso").forEach { level ->
+            FilterChip(selected=intensity==level,onClick={intensity=level},label={Text(level)})
+        }
+    }
+    if(today || started>0L || accumulated>0L) {
+        Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("Cronômetro",style=MaterialTheme.typography.titleMedium)
+                Text(formatWorkoutTime(elapsed),style=MaterialTheme.typography.displaySmall,color=MaterialTheme.colorScheme.primary)
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Button(onClick={
+                        if(started==0L) {
+                            currentTime=SystemClock.elapsedRealtime()
+                            started=currentTime
+                            prefs.edit().putLong(timerKey+"-start",started).apply()
+                        } else {
+                            accumulated+=((SystemClock.elapsedRealtime()-started)/1000).coerceAtLeast(0)
+                            started=0
+                            prefs.edit().putLong(timerKey+"-seconds",accumulated).putLong(timerKey+"-start",0).apply()
+                        }
+                    }) { Text(if(started==0L) "Iniciar / retomar" else "Pausar") }
+                    TextButton(onClick={
+                        accumulated=0;started=0
+                        prefs.edit().remove(timerKey+"-seconds").remove(timerKey+"-start").apply()
+                    }) { Text("Zerar") }
+                }
+                Button(enabled=started==0L && elapsed>0,onClick={
+                    saveRecord(elapsed)
+                    accumulated=0
+                    prefs.edit().remove(timerKey+"-seconds").remove(timerKey+"-start").apply()
+                }) { Text("Salvar tempo do treino") }
+                Text("Pause sempre que precisar. Não há meta de duração obrigatória.")
+            }
+        }
+    }
+    OutlinedTextField(minutes,{minutes=it},label={Text("Duração realizada (minutos)")},modifier=Modifier.fillMaxWidth(),singleLine=true)
+    val manual=minutes.replace(',','.').toDoubleOrNull()?.takeIf { it.isFinite() && it>0 && it<=1440 && it*60>=1 }?.let { (it*60).toLong() }
+    Button(enabled=manual!=null && started==0L && accumulated==0L,onClick={saveRecord(manual!!);minutes=""}) { Text("Registrar duração manual") }
+    if(feedback.isNotBlank()) Text(feedback)
+    Text("Histórico do dia",style=MaterialTheme.typography.titleMedium)
+    if(daily.isEmpty()) Text("Nenhuma atividade registrada nesta data.")
+    daily.forEach { item ->
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text(item.optString("activity"),style=MaterialTheme.typography.titleMedium)
+                Text(formatWorkoutTime(item.optLong("seconds"))+" • Esforço: "+item.optString("intensity"))
+                TextButton(onClick={
+                    val next=JSONArray()
+                    all.filter { it.optString("id")!=item.optString("id") }.forEach { next.put(it) }
+                    records=next.toString()
+                    prefs.edit().putString(entriesKey,records).apply()
+                }) { Text("Excluir") }
+            }
+        }
+    }
+    Text("Últimos 7 dias",style=MaterialTheme.typography.titleMedium)
+    (6 downTo 0).forEach { offset ->
+        val date=day.minusDays(offset.toLong())
+        val sum=all.filter { it.optString("day")==date.toString() }.sumOf { it.optLong("seconds") }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text(date.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM")))
+            Text(if(sum>0) formatWorkoutTime(sum) else "Sem registro")
+        }
+    }
+}
+
+@Composable
+private fun LocalWorkoutVideo(uri: Uri) {
+    var view by remember { mutableStateOf<VideoView?>(null) }
+    var error by remember { mutableStateOf(false) }
+    DisposableEffect(uri) {
+        onDispose { view?.stopPlayback() }
+    }
+    AndroidView(
+        modifier=Modifier.fillMaxWidth().height(240.dp),
+        factory={ ctx ->
+            VideoView(ctx).apply {
+                val controls=MediaController(ctx)
+                controls.setAnchorView(this)
+                setMediaController(controls)
+                setOnErrorListener { _,_,_ -> error=true; true }
+                setVideoURI(uri)
+                view=this
+            }
+        }
+    )
+    TextButton(onClick={view?.let { if(it.isPlaying) it.pause() else it.start() }}) { Text("Reproduzir / pausar") }
+    if(error) Text("Não foi possível reproduzir este vídeo. Tente outro arquivo compatível.")
 }
