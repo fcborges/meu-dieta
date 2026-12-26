@@ -50,6 +50,9 @@ class MainActivity : ComponentActivity() {
     }
     var tab by remember { mutableIntStateOf(0) }
     var plan by remember { mutableStateOf(prefs.getString("plan-"+day,"") ?: "") }
+    var mealTimes by remember(day) { mutableStateOf(prefs.getString("meal-times-"+day,"") ?: "") }
+    var confirmTemplate by remember { mutableStateOf(false) }
+    val shakeTemplate = "Café da manhã: café com leite, pão com ovo e fruta.\nAlmoço: arroz, feijão, legumes, salada e uma fonte de proteína.\nLanche: iogurte grego e fruta, ou outra opção nutritiva.\nJantar: refeição completa e variada.\nShake Herbalife: opcional, conforme o rótulo e orientação nutricional, sem substituir automaticamente refeições. Registre a preparação e a porção no diário."
     var weight by remember { mutableStateOf("") }
     var weights by remember { mutableStateOf(prefs.getString("weights","") ?: "") }
     val catalog = mapOf("arroz cozido" to 128, "feijão carioca cozido" to 76, "ovo cozido" to 146, "banana prata" to 98, "frango grelhado" to 159, "pão francês" to 300, "maçã" to 56)
@@ -125,7 +128,29 @@ class MainActivity : ComponentActivity() {
        } else if(tab==1) {
         Text("Meu planejamento alimentar",style=MaterialTheme.typography.titleLarge)
         Text("Cadastre refeições equilibradas ou o cardápio orientado pelo nutricionista.")
+        Card(Modifier.fillMaxWidth(), colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)) {
+         Column(Modifier.padding(16.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+          Text("Rotina com shake ♡",style=MaterialTheme.typography.titleMedium)
+          Text("Modelo editável com refeições completas e shake opcional.")
+          Button(onClick={ if(plan.isBlank()){plan=shakeTemplate;prefs.edit().putString("plan-"+day,plan).apply()} else confirmTemplate=true }) { Text("Usar modelo neste dia") }
+         }
+        }
+        if(confirmTemplate) {
+         AlertDialog(onDismissRequest={confirmTemplate=false}, title={Text("Substituir cardápio?")}, text={Text("O planejamento existente deste dia será substituído.")}, confirmButton={TextButton(onClick={plan=shakeTemplate;prefs.edit().putString("plan-"+day,plan).apply();confirmTemplate=false}) { Text("Substituir") }}, dismissButton={TextButton(onClick={confirmTemplate=false}){Text("Cancelar")}})
+        }
         OutlinedTextField(plan,{plan=it;prefs.edit().putString("plan-"+day,it).apply()},label={Text("Cardápio do dia")},minLines=6,modifier=Modifier.fillMaxWidth())
+        Card(Modifier.fillMaxWidth(), colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant)) {
+         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+          Text("Horários das refeições",style=MaterialTheme.typography.titleMedium)
+          Text("Anote os horários reais, inclusive se comer fora do planejamento. Não é necessário esperar um horário para comer se tiver fome.")
+          OutlinedTextField(mealTimes,{mealTimes=it;prefs.edit().putString("meal-times-"+day,it).apply()},label={Text("Horários e observações")},placeholder={Text("Ex.: café da manhã 08:00")},minLines=3,modifier=Modifier.fillMaxWidth())
+          Button(onClick={
+           val time=java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+           mealTimes=if(mealTimes.isBlank()) time else mealTimes+"\n"+time
+           prefs.edit().putString("meal-times-"+day,mealTimes).apply()
+          }) { Text("Anotar horário atual") }
+         }
+        }
        } else {
         Text("Histórico de peso (opcional)")
         OutlinedTextField(weight,{weight=it},label={Text("Peso em kg")})
